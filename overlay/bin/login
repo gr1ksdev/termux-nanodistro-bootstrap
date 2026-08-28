@@ -1,0 +1,113 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# Direct Debian login for the Dash-only Termux bootstrap.
+
+NANO_PREFIX=${PREFIX:-/data/data/com.termux/files/usr}
+NANO_STATE="$NANO_PREFIX/var/lib/debian-nano"
+NANO_ROOTFS="$NANO_STATE/debian/rootfs"
+NANO_BACKUP="$NANO_PREFIX/share/bootstrap/debian-aarch64-stable.tar.zst"
+
+if [ "${TERMUX_DEBIAN_AUTOLOGIN:-1}" = 0 ] ||
+   [ -e "$HOME/.disable-debian-autologin" ]; then
+    exec "$NANO_PREFIX/bin/sh" -l
+fi
+
+/system/bin/mkdir -p "$NANO_PREFIX/tmp" "$HOME" "$NANO_STATE"
+/system/bin/chmod 700 "$NANO_PREFIX/tmp"
+export TMPDIR="$NANO_PREFIX/tmp"
+export PROOT_TMP_DIR="$NANO_PREFIX/tmp"
+
+if [ ! -d "$NANO_ROOTFS" ]; then
+    if [ ! -f "$NANO_BACKUP" ]; then
+        printf '%s\n' "Debian backup not found: $NANO_BACKUP" >&2
+        exec "$NANO_PREFIX/bin/sh" -l
+    fi
+
+    printf '%s\n' "Preparing the bundled Debian environment (first run only)..."
+    if ! "$NANO_PREFIX/bin/tar" --zstd -xf "$NANO_BACKUP" -C "$NANO_STATE"; then
+        printf '%s\n' "Debian extraction failed; recovery shell started." >&2
+        exec "$NANO_PREFIX/bin/sh" -l
+    fi
+    if [ ! -x "$NANO_ROOTFS/bin/bash" ]; then
+        printf '%s\n' "Debian backup did not produce a usable rootfs." >&2
+        exec "$NANO_PREFIX/bin/sh" -l
+    fi
+    /system/bin/rm -f "$NANO_BACKUP"
+fi
+
+/system/bin/mkdir -p "$NANO_ROOTFS/tmp"
+/system/bin/chmod 1777 "$NANO_ROOTFS/tmp"
+
+# Debian allocates regular interactive users from UID 1000 upward. Select the
+# first one automatically; until it exists, keep the first-run root login.
+NANO_USER=root
+NANO_UID=0
+NANO_GID=0
+NANO_HOME=/root
+NANO_SHELL=/bin/bash
+if [ -r "$NANO_ROOTFS/etc/passwd" ]; then
+    while IFS=: read -r candidate _ candidate_uid candidate_gid _ candidate_home candidate_shell
+    do
+        case "$candidate_uid" in ''|*[!0-9]*) continue ;; esac
+        case "$candidate_gid" in ''|*[!0-9]*) continue ;; esac
+        case "$candidate_home" in /home/*) ;; *) continue ;; esac
+        case "$candidate_shell" in
+            ''|*/nologin|*/false) continue ;;
+        esac
+        if [ "$candidate_uid" -ge 1000 ] &&
+           [ "$candidate_uid" -lt 65534 ] &&
+           [ -d "$NANO_ROOTFS$candidate_home" ]; then
+            NANO_USER=$candidate
+            NANO_UID=$candidate_uid
+            NANO_GID=$candidate_gid
+            NANO_HOME=$candidate_home
+            NANO_SHELL=${candidate_shell:-/bin/bash}
+            break
+        fi
+    done < "$NANO_ROOTFS/etc/passwd"
+fi
+
+# Grant the automatically selected interactive user password-protected sudo.
+# A drop-in file avoids rewriting Debian's group and sudoers databases.
+if [ "$NANO_USER" != root ] &&
+   [ -x "$NANO_ROOTFS/usr/bin/sudo" ] &&
+   [ -d "$NANO_ROOTFS/etc/sudoers.d" ]; then
+    NANO_SUDOERS="$NANO_ROOTFS/etc/sudoers.d/90-termux-user"
+    NANO_SUDO_RULE="$NANO_USER ALL=(ALL:ALL) ALL"
+    NANO_CURRENT_RULE=
+    if [ -r "$NANO_SUDOERS" ]; then
+        IFS= read -r NANO_CURRENT_RULE < "$NANO_SUDOERS" || :
+    fi
+    if [ "$NANO_CURRENT_RULE" != "$NANO_SUDO_RULE" ]; then
+        [ ! -e "$NANO_SUDOERS" ] || /system/bin/chmod 600 "$NANO_SUDOERS"
+        printf '%s\n' "$NANO_SUDO_RULE" > "$NANO_SUDOERS"
+    fi
+    /system/bin/chmod 440 "$NANO_SUDOERS"
+fi
+
+set -- \
+    "$NANO_PREFIX/bin/proot" \
+    --kill-on-exit \
+    --link2symlink \
+    --sysvipc \
+    -L \
+    "--change-id=$NANO_UID:$NANO_GID" \
+    "--rootfs=$NANO_ROOTFS" \
+    "--cwd=$NANO_HOME" \
+    --bind=/dev \
+    --bind=/proc \
+    --bind=/sys
+
+if [ ! -e /dev/random ] && [ -e /dev/urandom ]; then
+    set -- "$@" --bind=/dev/urandom:/dev/random
+fi
+
+exec /system/bin/env -i \
+    "HOME=$NANO_HOME" \
+    "USER=$NANO_USER" \
+    "LOGNAME=$NANO_USER" \
+    "SHELL=$NANO_SHELL" \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    TERM="${TERM:-xterm-256color}" \
+    COLORTERM="${COLORTERM:-}" \
+    PROOT_TMP_DIR="$NANO_PREFIX/tmp" \
+    "$@" "$NANO_SHELL" -l

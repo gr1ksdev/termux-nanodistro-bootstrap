@@ -1,0 +1,22 @@
+# Rootfs preparados localmente
+/*.tar.zst
+/*.tar.xz
+/*.tar.gz
+
+# Artefatos de build (publicar em GitHub Releases)
+/dist/*.zip
+
+# Diretórios temporários e caches
+/work/
+**/__pycache__/
+*.py[cod]
+
+# Checkout auxiliar usado durante a construção
+/external/
+
+# Implementação anterior, preservada apenas como referência local
+/overlay/etc/profile.d/90-auto-debian.sh
+/scripts/embed-debian.py
+/scripts/py-zip.py
+/tests/run-local.sh
+/dist/SHA256SUMS.txt

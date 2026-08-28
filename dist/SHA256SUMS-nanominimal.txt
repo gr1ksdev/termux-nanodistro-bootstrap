@@ -1,0 +1,2 @@
+041115242014c28cf0dffe407af7d775d12647fe43a49c779aeafcf7d3850fa7  bootstrap-aarch64-debian-nanominimal.zip
+c1e8803c83f3ab5b79c362875d9fd36ee284eb686c4daa72f30e10e8bb2f7696  bootstrap-aarch64-archlinux-nanominimal.zip
