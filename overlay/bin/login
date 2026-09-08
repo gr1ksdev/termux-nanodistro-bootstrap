@@ -5,6 +5,7 @@ NANO_PREFIX=${PREFIX:-/data/data/com.termux/files/usr}
 NANO_STATE="$NANO_PREFIX/var/lib/debian-nano"
 NANO_ROOTFS="$NANO_STATE/debian/rootfs"
 NANO_BACKUP="$NANO_PREFIX/share/bootstrap/debian-aarch64-stable.tar.zst"
+NANO_ANDROID_HOME=${HOME:-"$NANO_PREFIX/../home"}
 
 if [ "${TERMUX_DEBIAN_AUTOLOGIN:-1}" = 0 ] ||
    [ -e "$HOME/.disable-debian-autologin" ]; then
@@ -23,7 +24,8 @@ if [ ! -d "$NANO_ROOTFS" ]; then
     fi
 
     printf '%s\n' "Preparing the bundled Debian environment (first run only)..."
-    if ! "$NANO_PREFIX/bin/tar" --zstd -xf "$NANO_BACKUP" -C "$NANO_STATE"; then
+    if ! "$NANO_PREFIX/bin/tar" --zstd --no-same-owner --same-permissions \
+        -xf "$NANO_BACKUP" -C "$NANO_STATE"; then
         printf '%s\n' "Debian extraction failed; recovery shell started." >&2
         exec "$NANO_PREFIX/bin/sh" -l
     fi
@@ -36,6 +38,90 @@ fi
 
 /system/bin/mkdir -p "$NANO_ROOTFS/tmp"
 /system/bin/chmod 1777 "$NANO_ROOTFS/tmp"
+/system/bin/mkdir -p \
+    "$NANO_ROOTFS/mnt/shared" \
+    "$NANO_ROOTFS/mnt/nanodistro-host"
+
+# A fresh Arch Linux ARM image intentionally ships without sudo.  Complete
+# its system upgrade and install sudo as root before creating the regular
+# account.  If networking or pacman fails, keep the session as root and retry
+# on the next launch instead of leaving an unprivileged account behind.
+NANO_ADMIN_READY=1
+if [ -x "$NANO_ROOTFS/usr/bin/pacman" ] &&
+   [ ! -x "$NANO_ROOTFS/usr/bin/sudo" ]; then
+    printf '%s\n' "Updating Arch Linux ARM and installing sudo (first run only)..."
+    if ! /system/bin/env -i \
+        HOME=/root \
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        TERM="${TERM:-xterm-256color}" \
+        PROOT_TMP_DIR="$NANO_PREFIX/tmp" \
+        "$NANO_PREFIX/bin/proot" \
+        --kill-on-exit --link2symlink --sysvipc -L --root-id \
+        --rootfs="$NANO_ROOTFS" --cwd=/root \
+        --bind=/dev --bind=/proc --bind=/sys \
+        /usr/bin/pacman -Syu --noconfirm sudo; then
+        NANO_ADMIN_READY=0
+        printf '%s\n' "Could not install sudo; starting as root so setup can be retried." >&2
+    fi
+fi
+
+# If the backup has no regular user, offer to create one on first run.  The
+# account is created inside the rootfs, so this works identically for Debian
+# and Arch Linux ARM without requiring changes to the APK.
+NANO_HAS_INTERACTIVE_USER=0
+if [ -r "$NANO_ROOTFS/etc/passwd" ]; then
+    while IFS=: read -r candidate _ candidate_uid _ _ candidate_home candidate_shell
+    do
+        case "$candidate_uid:$candidate_home:$candidate_shell" in
+            [1-9][0-9][0-9]*:/home/*:|[1-9][0-9][0-9]*:/home/*:* )
+                case "$candidate_shell" in */nologin|*/false) ;; *) NANO_HAS_INTERACTIVE_USER=1 ;; esac ;;
+        esac
+    done < "$NANO_ROOTFS/etc/passwd"
+fi
+if [ "$NANO_ADMIN_READY" = 1 ] &&
+   [ "$NANO_HAS_INTERACTIVE_USER" = 0 ] &&
+   [ ! -e "$NANO_ROOTFS/etc/nano-user-created" ]; then
+    printf '%s\n' "No regular user was found in the bundled environment."
+    printf '%s' "New username (Enter to keep root): "
+    IFS= read -r NANO_NEW_USER || NANO_NEW_USER=
+    if [ -n "$NANO_NEW_USER" ]; then
+        case "$NANO_NEW_USER" in
+            [a-z_][a-z0-9_-]* ) ;;
+            *) printf '%s\n' "Invalid username; continuing as root." >&2; NANO_NEW_USER= ;;
+        esac
+    fi
+    if [ -n "$NANO_NEW_USER" ]; then
+        printf '%s' "Password: "
+        /system/bin/stty -echo 2>/dev/null || :
+        IFS= read -r NANO_NEW_PASSWORD || NANO_NEW_PASSWORD=
+        /system/bin/stty echo 2>/dev/null || :
+        printf '\n%s' "Confirm password: "
+        /system/bin/stty -echo 2>/dev/null || :
+        IFS= read -r NANO_NEW_PASSWORD_CONFIRM || NANO_NEW_PASSWORD_CONFIRM=
+        /system/bin/stty echo 2>/dev/null || :
+            printf '\n'
+        if [ -z "$NANO_NEW_PASSWORD" ] || [ "$NANO_NEW_PASSWORD" != "$NANO_NEW_PASSWORD_CONFIRM" ]; then
+            printf '%s\n' "Empty or mismatched password; continuing as root." >&2
+        else
+            NANO_PROOT="$NANO_PREFIX/bin/proot"
+            NANO_USERADD=/usr/bin/useradd
+            NANO_CHPASSWD=/usr/bin/chpasswd
+            [ -x "$NANO_ROOTFS/usr/sbin/useradd" ] && NANO_USERADD=/usr/sbin/useradd
+            [ -x "$NANO_ROOTFS/usr/sbin/chpasswd" ] && NANO_CHPASSWD=/usr/sbin/chpasswd
+            if "$NANO_PROOT" --kill-on-exit --link2symlink --sysvipc -L \
+                --root-id --rootfs="$NANO_ROOTFS" --cwd=/ \
+                "$NANO_USERADD" -m -s /bin/bash "$NANO_NEW_USER" &&
+               printf '%s:%s\n' "$NANO_NEW_USER" "$NANO_NEW_PASSWORD" |
+               "$NANO_PROOT" --kill-on-exit --link2symlink --sysvipc -L \
+                --root-id --rootfs="$NANO_ROOTFS" --cwd=/ "$NANO_CHPASSWD"; then
+                : > "$NANO_ROOTFS/etc/nano-user-created"
+                printf '%s\n' "User $NANO_NEW_USER created successfully."
+            else
+                printf '%s\n' "Could not create the user; continuing as root." >&2
+            fi
+        fi
+    fi
+fi
 
 # Debian allocates regular interactive users from UID 1000 upward. Select the
 # first one automatically; until it exists, keep the first-run root login.
@@ -90,15 +176,30 @@ set -- \
     --link2symlink \
     --sysvipc \
     -L \
-    "--change-id=$NANO_UID:$NANO_GID" \
+    --root-id \
     "--rootfs=$NANO_ROOTFS" \
-    "--cwd=$NANO_HOME" \
+    --cwd=/ \
     --bind=/dev \
     --bind=/proc \
     --bind=/sys
 
+if [ -d "$NANO_ANDROID_HOME" ]; then
+    set -- "$@" "--bind=$NANO_ANDROID_HOME:/mnt/nanodistro-host"
+fi
+if [ -d /storage/emulated/0 ]; then
+    set -- "$@" --bind=/storage/emulated/0:/mnt/shared
+elif [ -d /sdcard ]; then
+    set -- "$@" --bind=/sdcard:/mnt/shared
+fi
+
 if [ ! -e /dev/random ] && [ -e /dev/urandom ]; then
     set -- "$@" --bind=/dev/urandom:/dev/random
+fi
+
+if [ "$NANO_USER" = root ]; then
+    set -- "$@" "$NANO_SHELL" -l
+else
+    set -- "$@" /usr/bin/su -l "$NANO_USER"
 fi
 
 exec /system/bin/env -i \
@@ -110,4 +211,4 @@ exec /system/bin/env -i \
     TERM="${TERM:-xterm-256color}" \
     COLORTERM="${COLORTERM:-}" \
     PROOT_TMP_DIR="$NANO_PREFIX/tmp" \
-    "$@" "$NANO_SHELL" -l
+    "$@"

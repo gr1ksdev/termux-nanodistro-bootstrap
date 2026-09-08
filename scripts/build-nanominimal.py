@@ -19,6 +19,7 @@ SECOND_STAGE = (
     "termux-bootstrap-second-stage.sh"
 )
 DEFAULT_BACKUP_NAME = "share/bootstrap/debian-aarch64-stable.tar.zst"
+DEFAULT_PREFIX = "/data/data/com.termux/files/usr"
 
 BINARIES = {
     "attr", "chacl", "dash", "getfacl", "getfattr", "pcre2-config", "proot",
@@ -93,9 +94,14 @@ def write_file(zf: zipfile.ZipFile, source: Path, name: str, mode: int) -> None:
             dst.write(chunk)
 
 
-def login_script(container: str, distribution: str, backup_name: str) -> bytes:
+def customized_script(source: Path, prefix: str) -> bytes:
+    """Rewrite the legacy Termux prefix in a text overlay script."""
+    return source.read_text().replace(DEFAULT_PREFIX, prefix).encode()
+
+
+def login_script(container: str, distribution: str, backup_name: str, prefix: str) -> bytes:
     """Derive a distro-specific login while preserving the Debian source."""
-    data = LOGIN.read_text()
+    data = LOGIN.read_text().replace(DEFAULT_PREFIX, prefix)
     if container == "debian" and distribution == "Debian" and backup_name == DEFAULT_BACKUP_NAME:
         return data.encode()
     return (
@@ -137,6 +143,11 @@ def main() -> int:
         default=DEFAULT_BACKUP_NAME,
         help="path of the embedded backup inside the bootstrap",
     )
+    parser.add_argument(
+        "--prefix",
+        default=DEFAULT_PREFIX,
+        help="absolute application prefix embedded in scripts",
+    )
     args = parser.parse_args()
     for path in (args.source, args.backup, LOGIN, SECOND_STAGE):
         if not path.is_file():
@@ -151,16 +162,21 @@ def main() -> int:
     try:
         with zipfile.ZipFile(args.source) as src, zipfile.ZipFile(tmp, "w", allowZip64=True) as dst:
             for info in src.infolist():
-                if keep(info.filename):
+                if not info.is_dir() and keep(info.filename):
                     dst.writestr(info, src.read(info.filename))
             symlinks = zipfile.ZipInfo("SYMLINKS.txt")
             symlinks.compress_type = zipfile.ZIP_DEFLATED
             symlinks.external_attr = (stat.S_IFREG | 0o600) << 16
             dst.writestr(symlinks, SYMLINKS.encode())
-            write_file(dst, SECOND_STAGE, "etc/termux/termux-bootstrap/second-stage/termux-bootstrap-second-stage.sh", 0o755)
             write_data(
                 dst,
-                login_script(args.container, args.distribution, args.backup_name),
+                customized_script(SECOND_STAGE, args.prefix),
+                "etc/termux/termux-bootstrap/second-stage/termux-bootstrap-second-stage.sh",
+                0o755,
+            )
+            write_data(
+                dst,
+                login_script(args.container, args.distribution, args.backup_name, args.prefix),
                 "bin/login",
                 0o755,
             )

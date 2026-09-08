@@ -58,18 +58,18 @@ arquitetura não funcionará sem emulação adicional.
 
 ```sh
 python3 scripts/build-nanominimal.py \
-  dist/bootstrap-aarch64-debian-ultraminimal.zip \
+  dist/debian/bootstrap-aarch64-debian-ultraminimal.zip \
   debian-aarch64-stable.tar.zst \
-  dist/bootstrap-aarch64-debian-nanominimal.zip
+  dist/debian/bootstrap-aarch64-debian-nanominimal.zip
 ```
 
 ### Arch Linux ARM
 
 ```sh
 python3 scripts/build-nanominimal.py \
-  dist/bootstrap-aarch64-debian-ultraminimal.zip \
+  dist/debian/bootstrap-aarch64-debian-ultraminimal.zip \
   archlinux-aarch64-stable.tar.zst \
-  dist/bootstrap-aarch64-archlinux-nanominimal.zip \
+  dist/archlinux/bootstrap-aarch64-archlinux-nanominimal.zip \
   --container archlinuxarm \
   --distribution "Arch Linux ARM" \
   --backup-name share/bootstrap/archlinux-aarch64-stable.tar.zst
@@ -85,10 +85,10 @@ Validação estrutural, sem Android:
 
 ```sh
 python3 tests/test-nanominimal.py \
-  dist/bootstrap-aarch64-debian-nanominimal.zip
+  dist/debian/bootstrap-aarch64-debian-nanominimal.zip
 
 python3 tests/test-nanominimal.py \
-  dist/bootstrap-aarch64-archlinux-nanominimal.zip
+  dist/archlinux/bootstrap-aarch64-archlinux-nanominimal.zip
 ```
 
 Essa validação confere a integridade do ZIP, os 96 membros esperados, os
@@ -122,21 +122,21 @@ distribuição.
 Não adicione rootfs ou ZIPs compilados ao histórico Git. Além de serem
 artefatos reproduzíveis, alguns ultrapassam o limite de tamanho por arquivo do
 GitHub. Publique os ZIPs em uma **GitHub Release** e anexe também
-`dist/SHA256SUMS-nanominimal.txt`.
+`dist/debian/SHA256SUMS-nanominimal.txt`.
 
 O repositório deve conter apenas fontes, documentação, overlays e testes. Os
 artefatos esperados em uma Release são:
 
 ```text
-bootstrap-aarch64-debian-nanominimal.zip
-bootstrap-aarch64-archlinux-nanominimal.zip
-SHA256SUMS-nanominimal.txt
+debian/bootstrap-aarch64-debian-nanominimal.zip
+archlinux/bootstrap-aarch64-archlinux-nanominimal.zip
+debian/SHA256SUMS-nanominimal.txt
 ```
 
 Para validar um download, execute no diretório que contém os arquivos:
 
 ```sh
-sha256sum -c SHA256SUMS-nanominimal.txt
+cd dist/debian && sha256sum -c SHA256SUMS-nanominimal.txt
 ```
 
 > Este não é um instalador para o aplicativo Termux oficial. O ZIP precisa ser
